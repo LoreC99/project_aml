@@ -1,0 +1,8 @@
+torch
+torchvision
+numpy
+pyyaml
+pillow
+matplotlib
+gdown
+pytest
