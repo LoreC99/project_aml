@@ -6,7 +6,7 @@
 - L'augmentation ora non può più rendere sbagliate le annotazioni 3D.
 - Il codice è passato dal notebook a un pacchetto Python (`dexycb/`) con test; il notebook è sceso da 11 MB a pochi KB.
 
-**GitHub e Colab sono separati:** il repo contiene questo codice; su Colab si scrive a mano, prendendo spunto da qui. Il notebook non clona più nulla.
+**Per usarlo su Colab:** la prima cella del notebook scarica il codice dal branch `main` di GitHub, o lo aggiorna se c'è già.
 
 ## Cosa è cambiato e perché
 
