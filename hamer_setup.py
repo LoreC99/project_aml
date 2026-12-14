@@ -1,7 +1,7 @@
 """Prepara HaMeR per la Parte 2: codice, dipendenze e checkpoint preaddestrato.
 
 Uso: python hamer_setup.py [cartella] [mano]   (di default third_party/hamer)
-     mano: mano_v1_2.zip o una cartella che contiene i modelli MANO
+     mano: mano_v1_2.zip o una cartella che contiene MANO_RIGHT.pkl e MANO_LEFT.pkl
 
 Del repository ufficiale si usa solo il pacchetto `hamer` (ViT, testa MANO, loss).
 Non servono il submodule ViTPose, detectron2 e mmcv: la demo li usa per trovare le mani
@@ -36,30 +36,37 @@ def _download_checkpoint(data_dir):
             t.extract(m, data_dir.parent, filter="data")
 
 
-def _copy_mano(src, mano_dir):
-    """Copia i modelli MANO della mano destra e sinistra da `src`.
+MANO_FILES = ("MANO_RIGHT.pkl", "MANO_LEFT.pkl")
 
-    `src` puo' essere lo zip ufficiale (mano_v1_2.zip) o una cartella che contiene, anche in
-    sottocartelle, MANO_RIGHT.pkl e MANO_LEFT.pkl oppure lo zip.
-    HaMeR usa la destra; la sinistra serve per la mesh di riferimento delle mani sinistre di DexYCB.
-    """
+
+def _copy_mano(src, mano_dir):
+    """Copia i modelli MANO da `src`: lo zip ufficiale (mano_v1_2.zip) o una cartella con i .pkl."""
     src = Path(src)
+    if not src.exists():
+        raise FileNotFoundError(f"MANO: {src} non esiste")
+    mano_dir.mkdir(parents=True, exist_ok=True)
     if src.is_dir():
-        pkls = {p.name: p for p in src.rglob("MANO_*.pkl")}
-        if {"MANO_RIGHT.pkl", "MANO_LEFT.pkl"} <= pkls.keys():
-            files = {name: pkls[name].read_bytes() for name in ("MANO_RIGHT.pkl", "MANO_LEFT.pkl")}
-        else:
-            zips = sorted(src.rglob("mano*.zip"))
-            if not zips:
-                raise FileNotFoundError(f"In {src} non ci sono MANO_RIGHT.pkl e MANO_LEFT.pkl ne' mano_v1_2.zip")
-            return _copy_mano(zips[0], mano_dir)
+        for p in src.rglob("MANO_*.pkl"):
+            if p.name in MANO_FILES:
+                (mano_dir / p.name).write_bytes(p.read_bytes())
     else:
         with zipfile.ZipFile(src) as z:
-            files = {f"MANO_{side}.pkl": z.read(f"mano_v1_2/models/MANO_{side}.pkl")
-                     for side in ("RIGHT", "LEFT")}
+            for name in MANO_FILES:
+                (mano_dir / name).write_bytes(z.read(f"mano_v1_2/models/{name}"))
+
+
+def _upload_mano(mano_dir):
+    """Su Colab: chiede di caricare i file MANO con il pulsante di upload."""
+    from google.colab import files
+    print(f"Carica MANO_RIGHT.pkl e MANO_LEFT.pkl: sono nella cartella models di mano_v1_2.zip ({MANO_SITE}).")
     mano_dir.mkdir(parents=True, exist_ok=True)
-    for name, data in files.items():
-        (mano_dir / name).write_bytes(data)
+    for name, data in files.upload().items():
+        # files.upload li salva anche nella cartella corrente, cioe' nel repo: li togliamo da li'
+        Path(name).unlink(missing_ok=True)
+        if name in MANO_FILES:
+            (mano_dir / name).write_bytes(data)
+        else:
+            print(f"Ignorato {name}: servono {' e '.join(MANO_FILES)}")
 
 
 class _ChumpyStub:
@@ -100,8 +107,10 @@ def _strip_chumpy(pkl):
 def setup_hamer(dest="third_party/hamer", install=True, mano=None):
     """Clona HaMeR, installa le dipendenze, scarica il checkpoint e prepara MANO.
 
-    mano: mano_v1_2.zip (da https://mano.is.tue.mpg.de) o una cartella che lo contiene,
-          o che contiene MANO_RIGHT.pkl e MANO_LEFT.pkl. Su Colab: una cartella del proprio Drive.
+    mano: da dove prendere i modelli MANO (https://mano.is.tue.mpg.de), se non sono gia' pronti:
+          "upload" (Colab: si caricano MANO_RIGHT.pkl e MANO_LEFT.pkl dal browser),
+          mano_v1_2.zip, o una cartella che contiene i .pkl.
+          MANO_RIGHT.pkl serve a HaMeR; MANO_LEFT.pkl alla mesh di riferimento delle mani sinistre.
     Ritorna il percorso del checkpoint, da passare a load_hamer.
     """
     dest = Path(dest).resolve()
@@ -132,14 +141,19 @@ def setup_hamer(dest="third_party/hamer", install=True, mano=None):
 
     mano_dir = data_dir / "data" / "mano"
     if mano is not None and not (mano_dir / "MANO_RIGHT.pkl").exists():
-        if not Path(mano).exists():
-            raise FileNotFoundError(f"MANO: {mano} non esiste")
-        _copy_mano(mano, mano_dir)
+        if mano == "upload":
+            _upload_mano(mano_dir)
+        else:
+            _copy_mano(mano, mano_dir)
     for pkl in sorted(mano_dir.glob("MANO_*.pkl")):
         _strip_chumpy(pkl)
     if not (mano_dir / "MANO_RIGHT.pkl").exists():
-        print(f"MANCA {mano_dir / 'MANO_RIGHT.pkl'}\n"
-              f"  Scarica mano_v1_2.zip da {MANO_SITE} (serve la registrazione) e passalo come mano.")
+        raise FileNotFoundError(
+            f"Manca {mano_dir / 'MANO_RIGHT.pkl'}: scarica mano_v1_2.zip da {MANO_SITE} "
+            f"(serve la registrazione) e passalo come `mano`, o su Colab usa mano='upload'.")
+    if not (mano_dir / "MANO_LEFT.pkl").exists():
+        print("ATTENZIONE: manca MANO_LEFT.pkl. HaMeR funziona lo stesso, ma senza non si ricava "
+              "la mesh di riferimento delle mani sinistre di DexYCB (MPVPE, PAV, RRV, AUCV).")
     return data_dir / "hamer_ckpts" / "checkpoints" / "hamer.ckpt"
 
 
