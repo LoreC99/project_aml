@@ -9,6 +9,7 @@ nelle immagini, ma i bounding box li ricaviamo dai joint 2D annotati di DexYCB.
 """
 import os
 import pickle
+import re
 import subprocess
 import sys
 import tarfile
@@ -63,6 +64,8 @@ def _upload_mano(mano_dir):
     for name, data in files.upload().items():
         # files.upload li salva anche nella cartella corrente, cioe' nel repo: li togliamo da li'
         Path(name).unlink(missing_ok=True)
+        # se il file era gia' stato caricato, Colab lo rinomina in "MANO_LEFT (1).pkl"
+        name = re.sub(r" ?\(\d+\)(?=\.pkl$)", "", name)
         if name in MANO_FILES:
             (mano_dir / name).write_bytes(data)
         else:
@@ -140,7 +143,7 @@ def setup_hamer(dest="third_party/hamer", install=True, mano=None):
     hamer.configs.CACHE_DIR_HAMER = str(data_dir)
 
     mano_dir = data_dir / "data" / "mano"
-    if mano is not None and not (mano_dir / "MANO_RIGHT.pkl").exists():
+    if mano is not None and not all((mano_dir / name).exists() for name in MANO_FILES):
         if mano == "upload":
             _upload_mano(mano_dir)
         else:
