@@ -5,6 +5,7 @@ import torch
 from PIL import Image
 
 from dexycb import DexYCBDataset, collate_fn, make_datasets, train_transform
+from dexycb.contact import CACHE_NAME, compute_contact_distances, hand_object_distances, sample_surface
 
 
 @pytest.fixture
@@ -17,15 +18,15 @@ def root(tmp_path):
         "color: {fx: 600.0, fy: 601.0, ppx: 310.0, ppy: 245.0}\nextrinsics: !!python/tuple\n- 1.0\n- 0.0\n")
     for name in ("002_master_chef_can", "003_cracker_box"):
         (tmp_path / "models" / name).mkdir(parents=True)
-        (tmp_path / "models" / name / "textured_simple.obj").write_text("v 0 0 0\nv 0.01 0 0\n")
+        (tmp_path / "models" / name / "textured_simple.obj").write_text("v 0 0 0\nv 0 0.001 0\nv 0 0 0.001\nf 1/1 2/2 3/3\n")
 
     # oggetto 0 (afferrato) in x=0, oggetto 1 in x=0.5
     poses = np.zeros((2, 3, 4), np.float32)
     poses[:, :, :3] = np.eye(3)
     poses[:, 2, 3] = 1
     poses[1, 0, 3] = 0.5
-    # frame: 0 mano assente, 1 vicina ma non a contatto (2.5 cm), 2 tocca ogg. 0, 3 tocca ogg. 1
-    hand_x = [None, -0.025, -0.005, 0.495]
+    # frame: 0 mano assente, 1 vicina ma non a contatto (8 mm), 2 tocca ogg. 0, 3 tocca ogg. 1
+    hand_x = [None, -0.008, -0.002, 0.498]
     for s in range(10):
         cam = tmp_path / "subj" / f"seq{s}" / "cam"
         cam.mkdir(parents=True)
@@ -33,14 +34,22 @@ def root(tmp_path):
             "ycb_ids: [1, 2]\nycb_grasp_ind: 0\nmano_sides: [right]\nmano_calib: [x]\n")
         for i, x in enumerate(hand_x):
             j = np.full((1, 21, 3), -1, np.float32) if x is None else np.tile([x, 0, 1], (1, 21, 1))
+            pose_m = np.zeros((1, 51), np.float32)
+            pose_m[0, 48:] = [x or 0, 0, 1]
             np.savez(cam / f"labels_{i:06d}.npz", seg=np.zeros((48, 64), np.uint8), pose_y=poses,
-                     pose_m=np.zeros((1, 51), np.float32), joint_3d=j.astype(np.float32),
+                     pose_m=pose_m, joint_3d=j.astype(np.float32),
                      joint_2d=np.zeros((1, 21, 2), np.float32))
             Image.new("RGB", (64, 48), (100, 150, 200)).save(cam / f"color_{i:06d}.jpg")
             depth = np.full((48, 64), 800, np.uint16)
             depth[0, 0] = 65535
             Image.fromarray(depth).save(cam / f"aligned_depth_to_color_{i:06d}.png")
+    np.savez(tmp_path / CACHE_NAME, **compute_contact_distances(tmp_path, fake_mano))
     return tmp_path
+
+
+def fake_mano(pose, trans, betas, sides):
+    """Mano ridotta a un punto: i file MANO hanno una licenza e nei test non ci sono."""
+    return trans[:, None].expand(-1, 778, 3), trans[:, None].expand(-1, 21, 3)
 
 
 def test_active_object(root):
@@ -59,6 +68,24 @@ def test_intrinsics_and_depth(root):
     s = DexYCBDataset(root, split="all")[0]
     assert s["K"][0].tolist() == [600, 0, 310] and s["K"][1].tolist() == [0, 601, 245]
     assert s["depth"][0, 0] == 0 and s["depth"][1, 1] == pytest.approx(0.8)
+
+
+def test_missing_distances_ask_for_mano(root):
+    (root / CACHE_NAME).unlink()
+    with pytest.raises(FileNotFoundError, match="mano_dir"):
+        DexYCBDataset(root)
+
+
+def test_distance_to_surface_with_rotated_object():
+    from scipy.spatial import cKDTree
+    # quadrato 20x20 cm con soli 4 vertici, ruotato e spostato; mano a 3 mm dal suo centro
+    verts = np.array([[-0.1, -0.1, 0], [0.1, -0.1, 0], [0.1, 0.1, 0], [-0.1, 0.1, 0]])
+    tree = cKDTree(sample_surface(verts, np.array([[0, 1, 2], [0, 2, 3]])))
+    R, t = np.array([[0, 0, 1.0], [1, 0, 0], [0, 1, 0]]), np.array([0.1, 0.2, 0.9])
+    hand = np.array([[0, 0, 0.003], [0, 0, 0.05]]) @ R.T + t
+    poses = np.stack([np.column_stack([R, t]), np.zeros((3, 4))])
+    d = hand_object_distances(hand, poses, [tree, tree])
+    assert d[0] == pytest.approx(0.003, abs=2e-4) and np.isinf(d[1])
 
 
 def test_missing_models_is_an_error(root):

@@ -86,11 +86,10 @@ def plot_contact(ds, sample_idx=0):
     for s in ds.samples:
         if s[:2] != (seq, serial):
             continue
-        with np.load(ds._label_path(s)) as lab:
-            j, poses = lab["joint_3d"][0], lab["pose_y"]
-        if not np.all(j == -1):
+        d = ds.object_distances(s)
+        if np.isfinite(d).any():
             frames.append(s[2])
-            dist.append(ds.object_distances(j, meta["ycb_ids"], poses))
+            dist.append(d)
     fig, ax = plt.subplots(figsize=(8, 4))
     for k, (cid, d) in enumerate(zip(meta["ycb_ids"], np.array(dist).T)):
         ax.plot(frames, d * 100, lw=3 if k == meta["ycb_grasp_ind"] else 1, label=YCB_CLASSES[cid])

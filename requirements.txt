@@ -8,3 +8,4 @@ gdown
 pytest
 opencv-python-headless
 smplx==0.1.28
+scipy

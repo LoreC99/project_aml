@@ -9,6 +9,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 from .augment import train_transform
+from .contact import load_contact_distances, load_mesh
 
 YCB_CLASSES = {
     1: "002_master_chef_can", 2: "003_cracker_box", 3: "004_sugar_box",
@@ -20,8 +21,9 @@ YCB_CLASSES = {
     20: "052_extra_large_clamp", 21: "061_foam_brick",
 }
 
-# Distanza joint-superficie sotto cui c'e' contatto [m]. Vedi RECAP_CORREZIONI.md.
-CONTACT_THRESH = 0.010
+# Distanza tra mesh della mano e superficie dell'oggetto sotto cui c'e' contatto [m].
+# E' una nostra scelta, non un'annotazione di DexYCB: vedi RECAP_CORREZIONI.md.
+CONTACT_THRESH = 0.005
 # Oltre questa distanza la depth e' rumore (il sensore scrive fino a 65.5 m).
 MAX_DEPTH = 10.0
 
@@ -39,12 +41,6 @@ def load_yaml(path):
         return yaml.load(f, Loader=_Loader)
 
 
-def load_obj_vertices(path):
-    with open(path) as f:
-        return np.array([line.split()[1:4] for line in f if line.startswith("v ")],
-                        dtype=np.float32)
-
-
 def split_sequences(seq_dirs, seed=0, ratios=(0.8, 0.1, 0.1)):
     """Split per sequenza: frame e viste della stessa presa non finiscono in split diversi."""
     seq_dirs = sorted(seq_dirs)
@@ -60,10 +56,12 @@ class DexYCBDataset(Dataset):
     frames:    "all" = tutti i frame, "hand" = solo con mano annotata,
                "contact" = solo con un oggetto attivo.
     transform: funzione tensore RGB -> tensore RGB (augmentation).
+    mano_dir:  cartella con i file MANO; serve solo la prima volta, per calcolare le distanze
+               mano-oggetto (vedi contact.py).
     """
 
     def __init__(self, root, split="train", frames="all", transform=None, stride=1, seed=0,
-                 contact_thresh=CONTACT_THRESH, n_obj_points=2000):
+                 contact_thresh=CONTACT_THRESH, n_obj_points=2000, mano_dir=None):
         self.root = Path(root)
         self.transform = transform
         self.contact_thresh = contact_thresh
@@ -80,6 +78,8 @@ class DexYCBDataset(Dataset):
         metas = list(self.root.glob("*/*/meta.yml"))
         if not metas:
             raise FileNotFoundError(f"Nessun meta.yml trovato sotto {self.root}")
+
+        self.contact_dist = load_contact_distances(self.root, mano_dir)
 
         self.samples, self.seq_meta = [], {}
         for seq in split_sequences([m.parent for m in metas], seed)[split]:
@@ -99,13 +99,10 @@ class DexYCBDataset(Dataset):
         return seq / serial / f"labels_{i:06d}.npz"
 
     def _keep(self, sample, frames):
+        if frames == "contact":
+            return self.active_object(sample)[0] >= 0
         with np.load(self._label_path(sample)) as lab:
-            joint_3d, obj_poses = lab["joint_3d"][0], lab["pose_y"]
-        if np.all(joint_3d == -1):
-            return False
-        if frames == "hand":
-            return True
-        return self.active_object(joint_3d, self.seq_meta[sample[0]]["ycb_ids"], obj_poses)[0] >= 0
+            return not np.all(lab["joint_3d"] == -1)
 
     def intrinsics(self, serial):
         if serial not in self._K_cache:
@@ -123,22 +120,19 @@ class DexYCBDataset(Dataset):
     def object_points_cam(self, ycb_id, pose):
         """Punti della mesh dell'oggetto nel frame camera [m]."""
         if ycb_id not in self._mesh_cache:
-            v = load_obj_vertices(self.root / "models" / YCB_CLASSES[ycb_id] / "textured_simple.obj")
+            v = load_mesh(self.root / "models" / YCB_CLASSES[ycb_id] / "textured_simple.obj")[0].astype(np.float32)
             idx = np.linspace(0, len(v) - 1, min(self.n_obj_points, len(v))).astype(int)
             self._mesh_cache[ycb_id] = v[idx]
         return self._mesh_cache[ycb_id] @ pose[:, :3].T + pose[:, 3]
 
-    def object_distances(self, joint_3d, ycb_ids, obj_poses):
-        """Distanza minima mano-oggetto [m] per ciascun oggetto della scena."""
-        d = []
-        for cid, pose in zip(ycb_ids, obj_poses):
-            pts = self.object_points_cam(int(cid), pose)
-            d.append(np.linalg.norm(joint_3d[:, None] - pts[None], axis=-1).min())
-        return np.array(d)
+    def object_distances(self, sample):
+        """Distanza minima mano-oggetto [m] per ciascun oggetto della scena; inf senza mano."""
+        seq, _, i = sample
+        return self.contact_dist[f"{seq.parent.name}/{seq.name}"][i]
 
-    def active_object(self, joint_3d, ycb_ids, obj_poses):
+    def active_object(self, sample):
         """(indice dell'oggetto a contatto o -1, distanza dall'oggetto piu' vicino)."""
-        d = self.object_distances(joint_3d, ycb_ids, obj_poses)
+        d = self.object_distances(sample)
         k = int(d.argmin())
         return (k if d[k] < self.contact_thresh else -1), float(d[k])
 
@@ -165,9 +159,7 @@ class DexYCBDataset(Dataset):
 
         ycb_ids = np.array(meta["ycb_ids"], dtype=np.int64)
         hand_valid = not np.all(joint_3d == -1)
-        active_idx, min_dist = -1, float("inf")
-        if hand_valid:
-            active_idx, min_dist = self.active_object(joint_3d, ycb_ids, obj_poses)
+        active_idx, min_dist = self.active_object(self.samples[idx])
 
         return {
             "rgb": rgb,                                    # (3, H, W) in [0, 1]

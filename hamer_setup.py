@@ -107,6 +107,24 @@ def _strip_chumpy(pkl):
         print(f"{pkl.name}: rimossi gli oggetti chumpy")
 
 
+def setup_mano(dest="third_party/mano", mano=None, install=True):
+    """Prepara i soli file MANO, senza HaMeR: servono gia' nella Parte 1 per l'oggetto attivo.
+
+    mano: come in setup_hamer. Ritorna la cartella, da passare a make_datasets e a setup_hamer.
+    """
+    dest = Path(dest).resolve()
+    if install:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "smplx==0.1.28"], check=True)
+    if mano is not None and not all((dest / name).exists() for name in MANO_FILES):
+        _upload_mano(dest) if mano == "upload" else _copy_mano(mano, dest)
+    missing = [name for name in MANO_FILES if not (dest / name).exists()]
+    if missing:
+        raise FileNotFoundError(f"Mancano {missing} in {dest}: sono in mano_v1_2.zip ({MANO_SITE})")
+    for name in MANO_FILES:
+        _strip_chumpy(dest / name)
+    return dest
+
+
 def setup_hamer(dest="third_party/hamer", install=True, mano=None):
     """Clona HaMeR, installa le dipendenze, scarica il checkpoint e prepara MANO.
 
