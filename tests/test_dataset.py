@@ -5,7 +5,7 @@ import torch
 from PIL import Image
 
 from dexycb import DexYCBDataset, collate_fn, make_datasets, train_transform
-from dexycb.contact import CACHE_NAME, compute_contact_distances, hand_object_distances, sample_surface
+from dexycb.contact import CACHE_NAME, compute_contact_distances, build_mesh, hand_object_distances
 
 
 @pytest.fixture
@@ -52,6 +52,9 @@ def fake_mano(pose, trans, betas, sides):
     return trans[:, None].expand(-1, 778, 3), trans[:, None].expand(-1, 21, 3)
 
 
+fake_mano.faces = lambda side: np.array([[0, 1, 2]])
+
+
 def test_active_object(root):
     ds = DexYCBDataset(root, split="all")
     by_frame = {ds.samples[i][2]: ds[i] for i in range(4)}
@@ -77,15 +80,14 @@ def test_missing_distances_ask_for_mano(root):
 
 
 def test_distance_to_surface_with_rotated_object():
-    from scipy.spatial import cKDTree
     # quadrato 20x20 cm con soli 4 vertici, ruotato e spostato; mano a 3 mm dal suo centro
     verts = np.array([[-0.1, -0.1, 0], [0.1, -0.1, 0], [0.1, 0.1, 0], [-0.1, 0.1, 0]])
-    tree = cKDTree(sample_surface(verts, np.array([[0, 1, 2], [0, 2, 3]])))
+    obj = verts, build_mesh(verts, np.array([[0, 1, 2], [0, 2, 3]]))
     R, t = np.array([[0, 0, 1.0], [1, 0, 0], [0, 1, 0]]), np.array([0.1, 0.2, 0.9])
-    hand = np.array([[0, 0, 0.003], [0, 0, 0.05]]) @ R.T + t
+    hand = np.array([[0, 0, 0.003], [0, 0, 0.05], [0.01, 0, 0.05]]) @ R.T + t
     poses = np.stack([np.column_stack([R, t]), np.zeros((3, 4))])
-    d = hand_object_distances(hand, poses, [tree, tree])
-    assert d[0] == pytest.approx(0.003, abs=2e-4) and np.isinf(d[1])
+    d = hand_object_distances(hand, np.array([[0, 1, 2]]), poses, [obj, obj])
+    assert d[0] == pytest.approx(0.003, abs=1e-6) and np.isinf(d[1])
 
 
 def test_missing_models_is_an_error(root):
